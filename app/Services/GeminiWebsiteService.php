@@ -140,10 +140,18 @@ class GeminiWebsiteService
     {
         $factsJson = json_encode($site->verified_facts ?? [], JSON_PRETTY_PRINT);
 
+        $sourceDump = [];
+        foreach ($site->sources as $src) {
+            if (!empty($src->raw_content) && $src->fetch_status === 'ok') {
+                $sourceDump[] = "[{$src->label}]\n{$src->raw_content}";
+            }
+        }
+        $sourcesText = implode("\n---\n", $sourceDump);
+
         $prompt = <<<PROMPT
-You are building a business website from ONLY the verified facts JSON below.
-GOLDEN RULE: NEVER invent phone numbers, addresses, prices, hours, team names, or claims not present in verified_facts.
-If a detail is null or empty, omit it or use a neutral non-factual placeholder like "Contact us for details" only where structurally required.
+You are building a business website from ONLY the verified facts and user-provided sources below.
+GOLDEN RULE: NEVER invent phone numbers, addresses, prices, hours, or claims not explicitly written in the Verified Facts JSON or Verified Sources below.
+HOWEVER, you MUST extract and include EVERY real fact that IS written in the Verified Facts JSON or Verified Sources (such as business name, city, address, phone, email, opening hours, description, and every menu/service item with its price and description).
 
 Return ONLY valid JSON (no markdown fences) with this exact structure:
 {
@@ -174,6 +182,9 @@ Return ONLY valid JSON (no markdown fences) with this exact structure:
 
 Verified Facts JSON:
 {$factsJson}
+
+Verified User & Fetched Sources:
+{$sourcesText}
 PROMPT;
 
         $rawText = $this->callGemini([['text' => $prompt]], useSearch: false);
@@ -235,51 +246,63 @@ PROMPT;
 
     private function callGemini(array $parts, bool $useSearch = false): string
     {
-        $endpoint = "https://generativelanguage.googleapis.com/v1beta/models/{$this->model}:generateContent?key={$this->apiKey}";
+        $modelsToTry = array_unique([$this->model, 'gemini-2.5-flash-lite', 'gemini-2.0-flash']);
 
-        $payload = [
-            'contents' => [
-                ['parts' => $parts],
-            ],
-            'generationConfig' => [
-                'temperature' => 0.2,
-            ],
-        ];
+        $lastBody = '';
+        foreach ($modelsToTry as $modelName) {
+            $endpoint = "https://generativelanguage.googleapis.com/v1beta/models/{$modelName}:generateContent?key={$this->apiKey}";
 
-        if ($useSearch) {
-            $payload['tools'] = [
-                ['google_search' => (object) []],
+            $payload = [
+                'contents' => [
+                    ['parts' => $parts],
+                ],
+                'generationConfig' => [
+                    'temperature' => 0.2,
+                ],
             ];
-        } else {
-            $payload['generationConfig']['responseMimeType'] = 'application/json';
-        }
 
-        $response = Http::timeout(45)->post($endpoint, $payload);
+            if ($useSearch) {
+                $payload['tools'] = [
+                    ['google_search' => (object) []],
+                ];
+            } else {
+                $payload['generationConfig']['responseMimeType'] = 'application/json';
+            }
 
-        // If free-tier quota blocks Google Search Grounding (429), retry cleanly without search tool
-        if ($useSearch && $response->status() === 429) {
-            unset($payload['tools']);
-            $payload['generationConfig']['responseMimeType'] = 'application/json';
             $response = Http::timeout(45)->post($endpoint, $payload);
-        }
 
-        if (!$response->successful()) {
-            throw new RuntimeException('Gemini API error: ' . $response->body());
-        }
+            // If free-tier quota blocks Google Search Grounding (429), retry cleanly without search tool
+            if ($useSearch && $response->status() === 429) {
+                unset($payload['tools']);
+                $payload['generationConfig']['responseMimeType'] = 'application/json';
+                $response = Http::timeout(45)->post($endpoint, $payload);
+            }
 
-        $textParts = [];
-        foreach ($response->json('candidates.0.content.parts', []) as $part) {
-            if (isset($part['text'])) {
-                $textParts[] = $part['text'];
+            // If temporary 503 high demand or 404 model unavailability, wait briefly and try next model
+            if (in_array($response->status(), [503, 404], true)) {
+                $lastBody = $response->body();
+                usleep(500000); // 0.5 second pause
+                continue;
+            }
+
+            if (!$response->successful()) {
+                throw new RuntimeException('Gemini API error: ' . $response->body());
+            }
+
+            $textParts = [];
+            foreach ($response->json('candidates.0.content.parts', []) as $part) {
+                if (isset($part['text'])) {
+                    $textParts[] = $part['text'];
+                }
+            }
+
+            $combined = trim(implode("\n", $textParts));
+            if ($combined !== '') {
+                return $combined;
             }
         }
 
-        $combined = trim(implode("\n", $textParts));
-        if ($combined === '') {
-            throw new RuntimeException('Gemini returned an empty response.');
-        }
-
-        return $combined;
+        throw new RuntimeException('Gemini API error: ' . $lastBody);
     }
 
     private function decodeJsonStrict(string $raw): array
