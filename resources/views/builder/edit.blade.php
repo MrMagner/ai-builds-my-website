@@ -79,6 +79,19 @@
                             <textarea name="content[body]" rows="4" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">{{ $c['body'] ?? '' }}</textarea>
                         </div>
                     @elseif ($section->section_key === 'offerings')
+    @php $items = $c['items'] ?? []; @endphp
+    <div>
+        <label class="block text-xs font-medium text-slate-600 mb-1">Heading</label>
+        <input type="text" name="content[heading]" value="{{ $c['heading'] ?? 'Services & Pricing' }}" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
+    </div>
+    @for ($idx = 0; $idx < max(count($items), 5); $idx++)
+        @php $item = $items[$idx] ?? []; @endphp
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-2 p-3 bg-slate-50 rounded-lg">
+            <input type="text" name="content[items][{{ $idx }}][name]" value="{{ $item['name'] ?? '' }}" placeholder="Item / Service (e.g., Filter Kaapi)" class="rounded border border-slate-300 px-2.5 py-1.5 text-sm bg-white">
+            <input type="text" name="content[items][{{ $idx }}][price]" value="{{ $item['price'] ?? '' }}" placeholder="Price (e.g., ₹180)" class="rounded border border-slate-300 px-2.5 py-1.5 text-sm bg-white">
+            <input type="text" name="content[items][{{ $idx }}][description]" value="{{ $item['description'] ?? '' }}" placeholder="Description (optional)" class="rounded border border-slate-300 px-2.5 py-1.5 text-sm bg-white">
+        </div>
+    @endfor
                         <div>
                             <label class="block text-xs font-medium text-slate-600 mb-1">Heading</label>
                             <input type="text" name="content[heading]" value="{{ $c['heading'] ?? 'Services & Pricing' }}" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
